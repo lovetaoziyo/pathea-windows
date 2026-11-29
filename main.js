@@ -182,6 +182,7 @@ function showMainWindow() {
     mainWindow.show();
     mainWindow.focus();
   }
+  checkConfigUpdate(); // 每次打开窗口也检查一次配置更新
 }
 
 function launchRustdesk() {
