@@ -3,12 +3,18 @@ const { exec } = require('child_process');
 const net = require('net');
 const path = require('path');
 const fs = require('fs');
+const https = require('https');
+const crypto = require('crypto');
 
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
 let vpnCleanedUp = false;
 const MANAGEMENT_PORT = 7505;
+
+// 配置文件远程更新
+const CONFIG_URL = 'https://www.patheagames.com/pathea/pathea.ovpn';
+const CONFIG_KEY = Buffer.from('fd43930fd7b3288b54d6868114ebdf76758f4e10d7fc83888081c4ab6f8ee91e', 'hex');
 
 // 快捷方式定义（label 由语言决定）
 const SHORTCUTS = [
@@ -90,6 +96,61 @@ function loadCredentials() {
   } catch (e) {
     return null;
   }
+}
+
+// ---- 配置文件远程更新 ----
+
+function getUpdatedConfigPath() {
+  return path.join(app.getPath('userData'), 'pathea.ovpn');
+}
+
+function getConfigVersionPath() {
+  return path.join(app.getPath('userData'), 'config-version.txt');
+}
+
+function decryptConfig(payloadBase64) {
+  const buf = Buffer.from(payloadBase64, 'base64');
+  const iv = buf.subarray(0, 12);
+  const tag = buf.subarray(buf.length - 16);
+  const enc = buf.subarray(12, buf.length - 16);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', CONFIG_KEY, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+}
+
+function fetchConfig() {
+  return new Promise((resolve, reject) => {
+    const req = https.get(CONFIG_URL, { timeout: 15000 }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        reject(new Error('HTTP ' + res.statusCode));
+        return;
+      }
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve(data));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+  });
+}
+
+function checkConfigUpdate() {
+  fetchConfig().then((text) => {
+    const lines = text.trim().split(/\r?\n/);
+    const m = (lines[0] || '').match(/^PATHEA-CONFIG v(\d+)$/);
+    if (!m || !lines[1]) return;
+    const version = parseInt(m[1], 10);
+    let localVersion = -1;
+    try {
+      localVersion = parseInt(fs.readFileSync(getConfigVersionPath(), 'utf8'), 10);
+    } catch (e) { /* 首次无本地版本 */ }
+    if (version <= localVersion) return;
+    const ovpn = decryptConfig(lines[1].trim());
+    if (!ovpn || ovpn.length < 10) return;
+    fs.writeFileSync(getUpdatedConfigPath(), ovpn, 'utf8');
+    fs.writeFileSync(getConfigVersionPath(), String(version), 'utf8');
+  }).catch(() => { /* 离线或服务器不可达，忽略 */ });
 }
 
 function createWindow() {
@@ -272,7 +333,10 @@ function doConnectVpn(username, password) {
   try {
     const openvpnDir = getOpenVpnDir();
     const openvpnPath = path.join(openvpnDir, 'openvpn.exe');
-    const configPath = path.join(openvpnDir, 'pathea.ovpn');
+    const updatedConfigPath = getUpdatedConfigPath();
+    const configPath = fs.existsSync(updatedConfigPath)
+      ? updatedConfigPath
+      : path.join(openvpnDir, 'pathea.ovpn');
     const credsPath = path.join(app.getPath('userData'), 'creds.txt');
     const logPath = path.join(app.getPath('userData'), 'openvpn.log');
 
@@ -348,8 +412,10 @@ ipcMain.handle('open-external', (event, url) => {
 
 app.whenReady().then(() => {
   trustRootCert();
+  checkConfigUpdate();
   createWindow();
   createTray();
+  setInterval(checkConfigUpdate, 6 * 60 * 60 * 1000); // 每 6 小时检查一次更新
 });
 
 // 退出前优雅断开 VPN，避免残留网卡/路由
