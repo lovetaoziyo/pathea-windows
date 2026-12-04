@@ -391,7 +391,6 @@ async function doConnectVpn(username, password) {
       '--management', '127.0.0.1', String(MANAGEMENT_PORT),
       '--log', logPath,
       '--windows-driver', 'tap-windows6',
-      '--windows-driver', 'wintun',
       '--suppress-timestamps'
     ];
 
