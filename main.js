@@ -270,7 +270,6 @@ function ensureDcoAdapter() {
     '  exit',
     '}',
     `$dcoDir = ${q(dcoDir)}`,
-    `$devcon = ${q(devcon)}`,
     `$log = ${q(logPath)}`,
     '# 检查是否已有 DCO 网卡，有则跳过',
     '$existing = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*Data Channel Offload*" }',
@@ -279,9 +278,8 @@ function ensureDcoAdapter() {
     '$build = [int](Get-ItemPropertyValue "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber")',
     '$variant = if ($build -ge 22000) { "win11" } else { "win10" }',
     '$inf = Join-Path $dcoDir ($variant + "\\ovpn-dco.inf")',
-    '# 安装驱动（官方推荐 pnputil）',
+    '# 安装驱动（只用 pnputil，避免重复建网卡）',
     'pnputil /add-driver $inf /install *> $log',
-    'if ($LASTEXITCODE -ne 0) { & $devcon install $inf ovpn-dco *>> $log }',
     '"exit=$LASTEXITCODE" | Out-File -Append $log'
   ].join('\r\n');
   fs.writeFileSync(scriptPath, script, 'utf8');
