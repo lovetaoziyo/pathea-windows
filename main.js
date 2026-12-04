@@ -351,7 +351,7 @@ function pollOpenVpnLog(logPath, detectTapFail) {
         if (content.includes('Initialization Sequence Completed')) {
           mainWindow && mainWindow.webContents.send('vpn-state', 'connected');
           finish('connected');
-        } else if (detectTapFail && /no TAP-Windows|There are no TAP-Windows/.test(content)) {
+        } else if (detectTapFail && /no TAP-Windows|in use or disabled|CreateFile failed on tap-windows6/.test(content)) {
           finish('tap-failed');
         }
       } catch (e) {
