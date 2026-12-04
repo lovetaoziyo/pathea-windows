@@ -357,6 +357,7 @@ function doConnectVpn(username, password) {
       '--auth-user-pass', credsPath,
       '--management', '127.0.0.1', String(MANAGEMENT_PORT),
       '--log', logPath,
+      '--windows-driver', 'wintun',
       '--suppress-timestamps'
     ];
 
