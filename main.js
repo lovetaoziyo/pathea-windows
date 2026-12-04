@@ -219,6 +219,39 @@ function trustRootCert() {
   });
 }
 
+// 首次运行时自动安装 TAP-Windows 驱动 + 创建网卡（需要管理员，脚本自我提权）
+function ensureTapAdapter() {
+  const openvpnDir = getOpenVpnDir();
+  const tapctl = path.join(openvpnDir, 'tapctl.exe');
+  const driverDir = path.join(openvpnDir, 'driver');
+  const devcon = path.join(openvpnDir, 'devcon.exe');
+  if (!fs.existsSync(tapctl) || !fs.existsSync(path.join(driverDir, 'OemVista.inf'))) {
+    return;
+  }
+  const scriptPath = path.join(app.getPath('userData'), 'install-tap.ps1');
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const script = [
+    '# 自我提权',
+    'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
+    `  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${q(scriptPath)} -Verb RunAs -WindowStyle Hidden`,
+    '  exit',
+    '}',
+    `$tapctl = ${q(tapctl)}`,
+    `$driverDir = ${q(driverDir)}`,
+    `$devcon = ${q(devcon)}`,
+    '# 已有 TAP 网卡则跳过',
+    '$existing = & $tapctl list 2>$null',
+    'if ($existing -and "$existing".Trim()) { exit 0 }',
+    '# 安装驱动',
+    "pnputil /add-driver \"$driverDir\\OemVista.inf\" /install | Out-Null",
+    '# 创建网卡',
+    "& $tapctl create --name 'Pathea TAP' | Out-Null",
+    "if (-not $?) { & $devcon install \"$driverDir\\OemVista.inf\" tap0901 | Out-Null }"
+  ].join('\r\n');
+  fs.writeFileSync(scriptPath, script, 'utf8');
+  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
+}
+
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'resources', 'icon.png'));
   tray = new Tray(icon);
@@ -414,6 +447,7 @@ ipcMain.handle('open-external', (event, url) => {
 
 app.whenReady().then(() => {
   trustRootCert();
+  ensureTapAdapter();
   checkConfigUpdate();
   createWindow();
   createTray();
