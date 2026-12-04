@@ -219,16 +219,17 @@ function trustRootCert() {
   });
 }
 
-// 首次运行时自动安装 TAP-Windows 驱动 + 创建网卡（需要管理员，脚本自我提权）
-function ensureTapAdapter() {
+// 首次运行时安装 TAP + ovpn-dco 两个网卡（一个脚本，一次 UAC，两个都装）
+function ensureAdapters() {
   const openvpnDir = getOpenVpnDir();
   const tapctl = path.join(openvpnDir, 'tapctl.exe');
   const driverDir = path.join(openvpnDir, 'driver');
   const devcon = path.join(openvpnDir, 'devcon.exe');
+  const dcoDir = path.join(openvpnDir, 'ovpn-dco');
   if (!fs.existsSync(tapctl) || !fs.existsSync(path.join(driverDir, 'OemVista.inf'))) {
     return;
   }
-  const scriptPath = path.join(app.getPath('userData'), 'install-tap.ps1');
+  const scriptPath = path.join(app.getPath('userData'), 'install-adapters.ps1');
   const q = (s) => `'${s.replace(/'/g, "''")}'`;
   const script = [
     '# 自我提权',
@@ -239,59 +240,25 @@ function ensureTapAdapter() {
     `$tapctl = ${q(tapctl)}`,
     `$driverDir = ${q(driverDir)}`,
     `$devcon = ${q(devcon)}`,
-    '# 已有 TAP 网卡则跳过',
-    '$existing = & $tapctl list 2>$null',
-    'if ($existing -and "$existing".Trim()) { exit 0 }',
-    '# 安装驱动',
-    "pnputil /add-driver \"$driverDir\\OemVista.inf\" /install | Out-Null",
-    '# 创建网卡',
-    "& $tapctl create --name 'Pathea TAP' | Out-Null",
-    "if (-not $?) { & $devcon install \"$driverDir\\OemVista.inf\" tap0901 | Out-Null }"
+    `$dcoDir = ${q(dcoDir)}`,
+    '# ===== 1. TAP 网卡 =====',
+    '$tapExisting = & $tapctl list 2>$null',
+    'if (-not ($tapExisting -and "$tapExisting".Trim())) {',
+    "  pnputil /add-driver \"$driverDir\\OemVista.inf\" /install | Out-Null",
+    "  & $tapctl create --name 'Pathea TAP' | Out-Null",
+    "  if (-not $?) { & $devcon install \"$driverDir\\OemVista.inf\" tap0901 | Out-Null }",
+    '}',
+    '# ===== 2. DCO 网卡 =====',
+    '$dcoExisting = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*Data Channel Offload*" }',
+    'if (-not $dcoExisting) {',
+    '  $build = [int](Get-ItemPropertyValue "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber")',
+    '  $variant = if ($build -ge 22000) { "win11" } else { "win10" }',
+    '  $inf = Join-Path $dcoDir ($variant + "\\ovpn-dco.inf")',
+    "  & $devcon install \"$inf\" ovpn-dco | Out-Null",
+    '}'
   ].join('\r\n');
   fs.writeFileSync(scriptPath, script, 'utf8');
   exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
-}
-
-// 首次运行时安装 ovpn-dco 驱动 + 创建网卡（DCO 加速，OpenVPN 2.7 默认优先）
-function ensureDcoAdapter() {
-  const openvpnDir = getOpenVpnDir();
-  const dcoDir = path.join(openvpnDir, 'ovpn-dco');
-  const devcon = path.join(openvpnDir, 'devcon.exe');
-  if (!fs.existsSync(path.join(dcoDir, 'win10', 'ovpn-dco.inf'))) {
-    return;
-  }
-  const scriptPath = path.join(app.getPath('userData'), 'install-dco.ps1');
-  const q = (s) => `'${s.replace(/'/g, "''")}'`;
-  const logPath = path.join(app.getPath('userData'), 'ovpn-dco-install.log');
-  const script = [
-    '# 自我提权',
-    'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
-    `  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${q(scriptPath)} -Verb RunAs -WindowStyle Hidden`,
-    '  exit',
-    '}',
-    `$dcoDir = ${q(dcoDir)}`,
-    `$log = ${q(logPath)}`,
-    '# 检查是否已有 DCO 网卡，有则跳过',
-    '$existing = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*Data Channel Offload*" }',
-    'if ($existing) { "already-exists" | Out-File $log; exit 0 }',
-    '# 按系统版本选 win10/win11 驱动',
-    '$build = [int](Get-ItemPropertyValue "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber")',
-    '$variant = if ($build -ge 22000) { "win11" } else { "win10" }',
-    '$inf = Join-Path $dcoDir ($variant + "\\ovpn-dco.inf")',
-    '# 安装驱动（只用 pnputil，避免重复建网卡）',
-    'pnputil /add-driver $inf /install *> $log',
-    '"exit=$LASTEXITCODE" | Out-File -Append $log'
-  ].join('\r\n');
-  fs.writeFileSync(scriptPath, script, 'utf8');
-  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {
-    // 把安装日志发到 VPN 日志里，方便排查
-    try {
-      const out = fs.readFileSync(logPath, 'utf8');
-      if (out.trim()) {
-        mainWindow && mainWindow.webContents.send('vpn-log', '[ovpn-dco 安装] ' + out.trim() + '\n');
-      }
-    } catch (e) { /* 忽略 */ }
-  });
 }
 
 function createTray() {
@@ -487,8 +454,7 @@ ipcMain.handle('open-external', (event, url) => {
 
 app.whenReady().then(() => {
   trustRootCert();
-  ensureTapAdapter();
-  ensureDcoAdapter();
+  ensureAdapters();
   checkConfigUpdate();
   createWindow();
   createTray();
