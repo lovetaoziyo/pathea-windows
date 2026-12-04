@@ -252,35 +252,6 @@ function ensureTapAdapter() {
   exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
 }
 
-// 首次运行时安装 wintun 驱动 + 创建网卡（OpenVPN 不会自动装 wintun）
-function ensureWintunAdapter() {
-  const openvpnDir = getOpenVpnDir();
-  const driverDir = path.join(openvpnDir, 'wintun-driver');
-  const devcon = path.join(openvpnDir, 'devcon.exe');
-  const inf = path.join(driverDir, 'wintun.inf');
-  if (!fs.existsSync(inf) || !fs.existsSync(devcon)) {
-    return;
-  }
-  const scriptPath = path.join(app.getPath('userData'), 'install-wintun.ps1');
-  const q = (s) => `'${s.replace(/'/g, "''")}'`;
-  const script = [
-    '# 自我提权',
-    'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
-    `  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${q(scriptPath)} -Verb RunAs -WindowStyle Hidden`,
-    '  exit',
-    '}',
-    `$driverDir = ${q(driverDir)}`,
-    `$devcon = ${q(devcon)}`,
-    '# 安装驱动并创建 wintun 网卡',
-    "& $devcon install \"$driverDir\\wintun.inf\" Wintun | Out-Null",
-    'if (-not $?) {',
-    "  pnputil /add-driver \"$driverDir\\wintun.inf\" /install | Out-Null",
-    '}'
-  ].join('\r\n');
-  fs.writeFileSync(scriptPath, script, 'utf8');
-  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
-}
-
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'resources', 'icon.png'));
   tray = new Tray(icon);
@@ -362,8 +333,8 @@ function startOpenVpnElevated(openvpnPath, args) {
   });
 }
 
-// 轮询日志检测连接状态；返回 'connected' / 'tap-failed' / 'timeout'
-function pollOpenVpnLog(logPath, detectTapFail) {
+// 轮询日志检测连接状态
+function pollOpenVpnLog(logPath) {
   return new Promise((resolve) => {
     let lastLen = 0;
     let settled = false;
@@ -380,8 +351,6 @@ function pollOpenVpnLog(logPath, detectTapFail) {
         if (content.includes('Initialization Sequence Completed')) {
           mainWindow && mainWindow.webContents.send('vpn-state', 'connected');
           finish('connected');
-        } else if (detectTapFail && /no TAP-Windows|in use or disabled|CreateFile failed on tap-windows6/.test(content)) {
-          finish('tap-failed');
         }
       } catch (e) {
         /* 日志文件可能还没创建 */
@@ -420,27 +389,16 @@ async function doConnectVpn(username, password) {
     // 先彻底停掉旧的 openvpn，再启动新的（否则抢网卡）
     await signalOpenVpnTerm();
 
-    const makeArgs = (driver) => [
+    const args = [
       '--config', configPath,
       '--auth-user-pass', credsPath,
       '--management', '127.0.0.1', String(MANAGEMENT_PORT),
       '--log', logPath,
-      '--windows-driver', driver,
       '--suppress-timestamps'
     ];
 
-    // 优先用 TAP
-    await startOpenVpnElevated(openvpnPath, makeArgs('tap-windows6'));
-    const tapResult = await pollOpenVpnLog(logPath, true);
-
-    // TAP 不可用（无 TAP 网卡）→ 自动改用 wintun 重试
-    if (tapResult === 'tap-failed') {
-      await signalOpenVpnTerm();
-      fs.writeFileSync(logPath, '', 'utf8');
-      mainWindow && mainWindow.webContents.send('vpn-log', '[TAP 不可用，改用 Wintun]\n');
-      await startOpenVpnElevated(openvpnPath, makeArgs('wintun'));
-      pollOpenVpnLog(logPath, false);
-    }
+    await startOpenVpnElevated(openvpnPath, args);
+    pollOpenVpnLog(logPath);
 
     return true;
   } catch (e) {
@@ -488,7 +446,6 @@ ipcMain.handle('open-external', (event, url) => {
 app.whenReady().then(() => {
   trustRootCert();
   ensureTapAdapter();
-  ensureWintunAdapter();
   checkConfigUpdate();
   createWindow();
   createTray();
