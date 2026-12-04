@@ -333,32 +333,38 @@ function startOpenVpnElevated(openvpnPath, args) {
   });
 }
 
-// 轮询日志检测连接状态
-function pollOpenVpnLog(logPath) {
-  let lastLen = 0;
-  let connectedSent = false;
-  const timer = setInterval(() => {
-    try {
-      const content = fs.readFileSync(logPath, 'utf8');
-      if (content.length > lastLen) {
-        const delta = content.slice(lastLen);
-        lastLen = content.length;
-        mainWindow && mainWindow.webContents.send('vpn-log', delta);
+// 轮询日志检测连接状态；返回 'connected' / 'tap-failed' / 'timeout'
+function pollOpenVpnLog(logPath, detectTapFail) {
+  return new Promise((resolve) => {
+    let lastLen = 0;
+    let settled = false;
+    let timer;
+    const finish = (r) => { if (!settled) { settled = true; clearInterval(timer); resolve(r); } };
+    timer = setInterval(() => {
+      try {
+        const content = fs.readFileSync(logPath, 'utf8');
+        if (content.length > lastLen) {
+          const delta = content.slice(lastLen);
+          lastLen = content.length;
+          mainWindow && mainWindow.webContents.send('vpn-log', delta);
+        }
+        if (content.includes('Initialization Sequence Completed')) {
+          mainWindow && mainWindow.webContents.send('vpn-state', 'connected');
+          finish('connected');
+        } else if (detectTapFail && /no TAP-Windows|There are no TAP-Windows/.test(content)) {
+          finish('tap-failed');
+        }
+      } catch (e) {
+        /* 日志文件可能还没创建 */
       }
-      if (!connectedSent && content.includes('Initialization Sequence Completed')) {
-        connectedSent = true;
-        mainWindow && mainWindow.webContents.send('vpn-state', 'connected');
+    }, 1000);
+    setTimeout(() => {
+      if (!settled) {
+        mainWindow && mainWindow.webContents.send('vpn-state', 'disconnected');
+        finish('timeout');
       }
-    } catch (e) {
-      /* 日志文件可能还没创建 */
-    }
-  }, 1000);
-  setTimeout(() => {
-    clearInterval(timer);
-    if (!connectedSent) {
-      mainWindow && mainWindow.webContents.send('vpn-state', 'disconnected');
-    }
-  }, 45000);
+    }, 45000);
+  });
 }
 
 async function doConnectVpn(username, password) {
@@ -382,24 +388,30 @@ async function doConnectVpn(username, password) {
     fs.writeFileSync(credsPath, `${username}\n${password}`, 'utf8');
     fs.writeFileSync(logPath, '', 'utf8');
 
-    // 先彻底停掉旧的 openvpn，再启动新的（否则抢 wintun 网卡）
+    // 先彻底停掉旧的 openvpn，再启动新的（否则抢网卡）
     await signalOpenVpnTerm();
 
-    const args = [
+    const makeArgs = (driver) => [
       '--config', configPath,
       '--auth-user-pass', credsPath,
       '--management', '127.0.0.1', String(MANAGEMENT_PORT),
       '--log', logPath,
-      '--windows-driver', 'tap-windows6',
+      '--windows-driver', driver,
       '--suppress-timestamps'
     ];
 
-    startOpenVpnElevated(openvpnPath, args).then(() => {
-      pollOpenVpnLog(logPath);
-    }).catch((err) => {
-      mainWindow && mainWindow.webContents.send('vpn-log', mt('startFailed') + err.message);
-      mainWindow && mainWindow.webContents.send('vpn-state', 'disconnected');
-    });
+    // 优先用 TAP
+    await startOpenVpnElevated(openvpnPath, makeArgs('tap-windows6'));
+    const tapResult = await pollOpenVpnLog(logPath, true);
+
+    // TAP 不可用（无 TAP 网卡）→ 自动改用 wintun 重试
+    if (tapResult === 'tap-failed') {
+      await signalOpenVpnTerm();
+      fs.writeFileSync(logPath, '', 'utf8');
+      mainWindow && mainWindow.webContents.send('vpn-log', '[TAP 不可用，改用 Wintun]\n');
+      await startOpenVpnElevated(openvpnPath, makeArgs('wintun'));
+      pollOpenVpnLog(logPath, false);
+    }
 
     return true;
   } catch (e) {
