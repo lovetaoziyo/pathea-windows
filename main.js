@@ -252,6 +252,35 @@ function ensureTapAdapter() {
   exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
 }
 
+// 首次运行时安装 wintun 驱动 + 创建网卡（OpenVPN 不会自动装 wintun）
+function ensureWintunAdapter() {
+  const openvpnDir = getOpenVpnDir();
+  const driverDir = path.join(openvpnDir, 'wintun-driver');
+  const devcon = path.join(openvpnDir, 'devcon.exe');
+  const inf = path.join(driverDir, 'wintun.inf');
+  if (!fs.existsSync(inf) || !fs.existsSync(devcon)) {
+    return;
+  }
+  const scriptPath = path.join(app.getPath('userData'), 'install-wintun.ps1');
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const script = [
+    '# 自我提权',
+    'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
+    `  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${q(scriptPath)} -Verb RunAs -WindowStyle Hidden`,
+    '  exit',
+    '}',
+    `$driverDir = ${q(driverDir)}`,
+    `$devcon = ${q(devcon)}`,
+    '# 安装驱动并创建 wintun 网卡',
+    "& $devcon install \"$driverDir\\wintun.inf\" Wintun | Out-Null",
+    'if (-not $?) {',
+    "  pnputil /add-driver \"$driverDir\\wintun.inf\" /install | Out-Null",
+    '}'
+  ].join('\r\n');
+  fs.writeFileSync(scriptPath, script, 'utf8');
+  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
+}
+
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'resources', 'icon.png'));
   tray = new Tray(icon);
@@ -459,6 +488,7 @@ ipcMain.handle('open-external', (event, url) => {
 app.whenReady().then(() => {
   trustRootCert();
   ensureTapAdapter();
+  ensureWintunAdapter();
   checkConfigUpdate();
   createWindow();
   createTray();
