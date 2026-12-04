@@ -252,6 +252,36 @@ function ensureTapAdapter() {
   exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
 }
 
+// 首次运行时安装 ovpn-dco 驱动 + 创建网卡（DCO 加速，OpenVPN 2.7 默认优先）
+function ensureDcoAdapter() {
+  const openvpnDir = getOpenVpnDir();
+  const dcoDir = path.join(openvpnDir, 'ovpn-dco');
+  const devcon = path.join(openvpnDir, 'devcon.exe');
+  if (!fs.existsSync(path.join(dcoDir, 'win10', 'ovpn-dco.inf'))) {
+    return;
+  }
+  const scriptPath = path.join(app.getPath('userData'), 'install-dco.ps1');
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const script = [
+    '# 自我提权',
+    'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
+    `  Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${q(scriptPath)} -Verb RunAs -WindowStyle Hidden`,
+    '  exit',
+    '}',
+    `$dcoDir = ${q(dcoDir)}`,
+    `$devcon = ${q(devcon)}`,
+    '# 按系统版本选 win10/win11 驱动',
+    '$build = [int](Get-ItemPropertyValue "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber")',
+    '$variant = if ($build -ge 22000) { "win11" } else { "win10" }',
+    '$inf = Join-Path $dcoDir ($variant + "\\ovpn-dco.inf")',
+    '# 安装驱动并创建 ovpn-dco 网卡',
+    '& $devcon install $inf ovpn-dco | Out-Null',
+    'if (-not $?) { pnputil /add-driver $inf /install | Out-Null }'
+  ].join('\r\n');
+  fs.writeFileSync(scriptPath, script, 'utf8');
+  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
+}
+
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'resources', 'icon.png'));
   tray = new Tray(icon);
@@ -446,6 +476,7 @@ ipcMain.handle('open-external', (event, url) => {
 app.whenReady().then(() => {
   trustRootCert();
   ensureTapAdapter();
+  ensureDcoAdapter();
   checkConfigUpdate();
   createWindow();
   createTray();
