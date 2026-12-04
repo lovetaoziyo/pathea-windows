@@ -262,6 +262,7 @@ function ensureDcoAdapter() {
   }
   const scriptPath = path.join(app.getPath('userData'), 'install-dco.ps1');
   const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const logPath = path.join(app.getPath('userData'), 'ovpn-dco-install.log');
   const script = [
     '# 自我提权',
     'if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {',
@@ -270,16 +271,26 @@ function ensureDcoAdapter() {
     '}',
     `$dcoDir = ${q(dcoDir)}`,
     `$devcon = ${q(devcon)}`,
+    `$log = ${q(logPath)}`,
     '# 按系统版本选 win10/win11 驱动',
     '$build = [int](Get-ItemPropertyValue "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber")',
     '$variant = if ($build -ge 22000) { "win11" } else { "win10" }',
     '$inf = Join-Path $dcoDir ($variant + "\\ovpn-dco.inf")',
-    '# 安装驱动并创建 ovpn-dco 网卡',
-    '& $devcon install $inf ovpn-dco | Out-Null',
-    'if (-not $?) { pnputil /add-driver $inf /install | Out-Null }'
+    '# 安装驱动（官方推荐 pnputil）',
+    'pnputil /add-driver $inf /install *> $log',
+    'if ($LASTEXITCODE -ne 0) { & $devcon install $inf ovpn-dco *>> $log }',
+    '"exit=$LASTEXITCODE" | Out-File -Append $log'
   ].join('\r\n');
   fs.writeFileSync(scriptPath, script, 'utf8');
-  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {});
+  exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, () => {
+    // 把安装日志发到 VPN 日志里，方便排查
+    try {
+      const out = fs.readFileSync(logPath, 'utf8');
+      if (out.trim()) {
+        mainWindow && mainWindow.webContents.send('vpn-log', '[ovpn-dco 安装] ' + out.trim() + '\n');
+      }
+    } catch (e) { /* 忽略 */ }
+  });
 }
 
 function createTray() {
