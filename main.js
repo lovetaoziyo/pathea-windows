@@ -288,7 +288,7 @@ function signalOpenVpnTerm() {
 function startOpenVpnElevated(openvpnPath, args) {
   const scriptPath = path.join(app.getPath('userData'), 'start-openvpn.ps1');
   const argStr = args.map((a) => `"${a.replace(/"/g, '`"')}"`).join(' ');
-  const script = `Start-Process -FilePath '${openvpnPath.replace(/'/g, "''")}' -ArgumentList '${argStr}' -Verb RunAs -WindowStyle Hidden`;
+  const script = `Start-Process -FilePath '${openvpnPath.replace(/'/g, "''")}' -WorkingDirectory '${path.dirname(openvpnPath).replace(/'/g, "''")}' -ArgumentList '${argStr}' -Verb RunAs -WindowStyle Hidden`;
   fs.writeFileSync(scriptPath, script, 'utf8');
   return new Promise((resolve, reject) => {
     exec(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { windowsHide: true }, (err, stdout, stderr) => {
