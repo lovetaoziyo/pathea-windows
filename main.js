@@ -269,18 +269,17 @@ function connectVpnFromTray() {
 // 通过管理接口发 SIGTERM，让 openvpn 优雅退出并清理路由/DNS/网卡
 function signalOpenVpnTerm() {
   return new Promise((resolve) => {
-    let settled = false;
-    const done = () => { if (!settled) { settled = true; resolve(); } };
     const sock = net.connect(MANAGEMENT_PORT, '127.0.0.1', () => {
       sock.write('signal SIGTERM\n');
-      // 等一下让命令被处理，再关闭连接
-      setTimeout(() => { try { sock.end(); } catch (e) {} done(); }, 500);
+      setTimeout(() => { try { sock.end(); } catch (e) {} }, 500);
     });
-    sock.on('error', () => {
-      // 管理接口连不上，用 taskkill 兜底强制结束
-      exec('taskkill /F /IM openvpn.exe', { windowsHide: true }, () => done());
-    });
-    setTimeout(done, 4000);
+    sock.on('error', () => { /* 管理接口没起来也没关系 */ });
+    // 1.2 秒后兜底强制结束所有残留 openvpn，确保释放 wintun 网卡
+    setTimeout(() => {
+      exec('taskkill /F /IM openvpn.exe', { windowsHide: true }, () => {
+        setTimeout(resolve, 400);
+      });
+    }, 1200);
   });
 }
 
@@ -329,7 +328,7 @@ function pollOpenVpnLog(logPath) {
   }, 45000);
 }
 
-function doConnectVpn(username, password) {
+async function doConnectVpn(username, password) {
   try {
     const openvpnDir = getOpenVpnDir();
     const openvpnPath = path.join(openvpnDir, 'openvpn.exe');
@@ -350,7 +349,8 @@ function doConnectVpn(username, password) {
     fs.writeFileSync(credsPath, `${username}\n${password}`, 'utf8');
     fs.writeFileSync(logPath, '', 'utf8');
 
-    signalOpenVpnTerm();
+    // 先彻底停掉旧的 openvpn，再启动新的（否则抢 wintun 网卡）
+    await signalOpenVpnTerm();
 
     const args = [
       '--config', configPath,
